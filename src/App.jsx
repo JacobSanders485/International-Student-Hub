@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 
 const STORAGE_KEY = "internationalStudentHub.task2.v1";
 const PLAN_STORAGE_KEY = "internationalStudentHub.plan.v1";
+const PLANS_STORAGE_KEY = "unipath.plans.v2";
 
 const planTemplates = {
   "Change of Status": [
@@ -18,7 +19,7 @@ const planTemplates = {
     ["Discuss post-graduation options", "Review official ISSO guidance and prepare questions for an advisor."],
     ["Prepare for your next chapter", "Organize records, contacts, and plans for after graduation."]
   ],
-  "OPT and Social Tracking": [
+  "OPT and Social Security Number": [
     ["Explore official OPT information", "Read current UTD ISSO guidance and note questions."],
     ["Discuss timing with ISSO", "Confirm the timeline and requirements that apply to your situation."],
     ["Prepare your document checklist", "Use current official instructions to identify documents to gather."],
@@ -52,7 +53,7 @@ function loadPlan() {
 const transitionTypes = [
   { name: "Change of Status", detail: "Plan a change to your immigration status.", art: "mint" },
   { name: "Graduation", detail: "Prepare for graduation and what comes next.", art: "sunset" },
-  { name: "OPT and Social Tracking", detail: "Organize OPT-related questions and preparation.", art: "ocean" },
+  { name: "OPT and Social Security Number", detail: "Prepare for Optional Practical Training (OPT) and Social Security Number (SSN) steps.", art: "ocean" },
   { name: "Transfer", detail: "Plan a transfer to another university.", art: "sunset" },
   { name: "Arrival at UTD", detail: "Prepare for your first weeks at UTD.", art: "ocean" }
 ];
@@ -78,7 +79,7 @@ const templates = {
     ["Confirm commencement details", "Review ceremony registration, tickets, and schedule.", "University"],
     ["Save important documents", "Keep copies of academic records and confirmations.", "Documents"]
   ],
-  "OPT and Social Tracking": [
+  "OPT and Social Security Number": [
     ["Review official OPT information", "Read current ISSO and government guidance.", "Immigration"],
     ["Confirm your eligibility questions with ISSO", "Discuss your timeline and circumstances with an advisor.", "Support"],
     ["Review application timing", "Verify current filing windows and deadlines using official sources.", "Planning"],
@@ -112,14 +113,20 @@ const templates = {
 
 function makeTasks(type, targetDate) {
   const base = templates[type] || templates["Change of Status"];
-  const start = targetDate ? new Date(`${targetDate}T12:00:00`) : new Date();
+  // Never invent deadlines in the past. Without a target date, leave dates unset.
+  const start = new Date();
+  start.setHours(12, 0, 0, 0);
+  const target = targetDate ? new Date(`${targetDate}T12:00:00`) : null;
+  const spanDays = target && !Number.isNaN(target.getTime())
+    ? Math.max(0, Math.round((target - start) / 86400000)) : 0;
   return base.map((item, index) => {
-    const due = new Date(start);
-    due.setDate(due.getDate() - (base.length - index - 1) * 3);
-    return {
-      id: index + 1, name: item[0], description: item[1], category: item[2],
-      due: Number.isNaN(due.getTime()) ? "" : due.toISOString().slice(0, 10), done: false
-    };
+    let due = "";
+    if (target && !Number.isNaN(target.getTime())) {
+      const date = new Date(start);
+      date.setDate(date.getDate() + Math.round(spanDays * (index + 1) / base.length));
+      due = date.toISOString().slice(0, 10);
+    }
+    return { id: index + 1, name: item[0], description: item[1], category: item[2], due, done: false };
   });
 }
 
@@ -130,6 +137,7 @@ function initialState() {
     if (saved?.tasks?.length) {
       return {
         ...saved,
+        type: saved.type === "OPT and Social Tracking" ? "OPT and Social Security Number" : saved.type,
         created: true
       };
     }
@@ -140,8 +148,8 @@ function initialState() {
   return {
     created: false,
     type: "Change of Status",
-    current: "F-1 student",
-    target: "F-1 student",
+    current: "",
+    target: "",
     targetDate: "",
     tasks: []
   };
@@ -169,6 +177,13 @@ function topicStyle(category) {
   return { "--topic-color": color, "--topic-tint": tint };
 }
 
+function localDateKey(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 function formatDate(value) {
   if (!value) return "No date";
   return new Date(`${value}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
@@ -186,16 +201,61 @@ function userStorageKey(userId, kind) { return `unipath.${userId}.${kind}.v1`; }
 function loadUserState(userId) {
   try {
     const saved = JSON.parse(localStorage.getItem(userStorageKey(userId, "checklist")));
-    if (saved && Array.isArray(saved.tasks)) return { ...saved, created: !!saved.created };
+    if (saved && Array.isArray(saved.tasks)) return { ...saved, type: saved.type === "OPT and Social Tracking" ? "OPT and Social Security Number" : saved.type, created: !!saved.created };
   } catch {}
-  return { created: false, type: "Change of Status", current: "F-1 student", target: "F-1 student", targetDate: "", tasks: [] };
+  return { created: false, type: "Change of Status", current: "", target: "", targetDate: "", tasks: [] };
 }
 function loadUserPlan(userId) {
   try {
     const saved = JSON.parse(localStorage.getItem(userStorageKey(userId, "plan")));
-    if (saved && Array.isArray(saved.milestones)) return saved;
+    if (saved && Array.isArray(saved.milestones)) return { ...saved, type: saved.type === "OPT and Social Tracking" ? "OPT and Social Security Number" : saved.type };
   } catch {}
   return { created: false, type: "Arrival at UTD", targetDate: "", milestones: [] };
+}
+function loadUserPlans(userId) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(userStorageKey(userId, "plans")));
+    if (Array.isArray(saved)) return saved;
+  } catch {}
+  const oldPlan = loadUserPlan(userId);
+  const oldChecklist = loadUserState(userId);
+  const migrated = [];
+  if (oldPlan.created) {
+    const matchingChecklist = oldChecklist.created && oldChecklist.type === oldPlan.type;
+    const checklist = matchingChecklist ? oldChecklist : { created: false, type: oldPlan.type, current: "", target: "", targetDate: oldPlan.targetDate || "", tasks: [] };
+    migrated.push({ id: `legacy-${userId}-${oldPlan.type}`, name: oldPlan.type, plan: oldPlan, checklist: { ...checklist, tasks: connectTasksToMilestones(checklist.tasks, oldPlan.milestones) } });
+  }
+  if (oldChecklist.created && (!oldPlan.created || oldChecklist.type !== oldPlan.type)) {
+    const source = planTemplates[oldChecklist.type] || planTemplates["Change of Status"];
+    const milestones = source.map((item, index) => ({ id: `migrated-${userId}-${index}`, title: item[0], description: item[1], due: "", done: false }));
+    const migratedPlan = { created: true, type: oldChecklist.type, name: oldChecklist.type, targetDate: oldChecklist.targetDate || "", milestones };
+    migrated.push({ id: `legacy-${userId}-${oldChecklist.type}`, name: oldChecklist.type, plan: migratedPlan, checklist: { ...oldChecklist, tasks: connectTasksToMilestones(oldChecklist.tasks, milestones) } });
+  }
+  return migrated;
+}
+
+// Keep each action item connected to one roadmap milestone. Existing saved tasks
+// are distributed across the roadmap when a matching plan is first created.
+function connectTasksToMilestones(tasks, milestones) {
+  if (!milestones.length) return tasks.map(task => ({ ...task, milestoneId: null }));
+  const validIds = new Set(milestones.map(item => item.id));
+  return tasks.map((task, index) => ({
+    ...task,
+    milestoneId: validIds.has(task.milestoneId)
+      ? task.milestoneId
+      : milestones[Math.min(milestones.length - 1, Math.floor(index * milestones.length / Math.max(tasks.length, 1)))].id
+  }));
+}
+
+// Derive milestone completion from its assigned tasks. Empty milestones keep
+// their manually selected state; milestones with tasks reflect those tasks.
+function syncMilestoneCompletion(milestones, tasks) {
+  return milestones.map(milestone => {
+    const linkedTasks = tasks.filter(task => task.milestoneId === milestone.id);
+    return linkedTasks.length
+      ? { ...milestone, done: linkedTasks.every(task => task.done) }
+      : milestone;
+  });
 }
 
 function App() {
@@ -212,11 +272,12 @@ function App() {
   const [demoOpen, setDemoOpen] = useState(false);
   const [state, setState] = useState(() => {
     const id = localStorage.getItem(SESSION_KEY);
-    return id ? loadUserState(id) : initialState();
+    return id ? (loadUserPlans(id)[0]?.checklist || loadUserState(id)) : initialState();
   });
   const [step, setStep] = useState("home");
   const [chosenType, setChosenType] = useState(state.type);
   const [filter, setFilter] = useState("All");
+  const [checklistMilestoneFilter, setChecklistMilestoneFilter] = useState("");
   const [helpSearch, setHelpSearch] = useState("");
   const [helpCategory, setHelpCategory] = useState("All");
   const [helpFavoritesOnly, setHelpFavoritesOnly] = useState(false);
@@ -225,8 +286,17 @@ function App() {
   const [calendarMonth, setCalendarMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [plan, setPlan] = useState(() => {
     const id = localStorage.getItem(SESSION_KEY);
-    return id ? loadUserPlan(id) : loadPlan();
+    return id ? (loadUserPlans(id)[0]?.plan || loadUserPlan(id)) : loadPlan();
   });
+  const [plans, setPlans] = useState(() => {
+    const id = localStorage.getItem(SESSION_KEY);
+    return id ? loadUserPlans(id) : [];
+  });
+  const [activePlanId, setActivePlanId] = useState(() => {
+    const id = localStorage.getItem(SESSION_KEY);
+    return id ? (loadUserPlans(id)[0]?.id || "") : "";
+  });
+  const [creatingNewPlan, setCreatingNewPlan] = useState(false);
   const [selectedPlanType, setSelectedPlanType] = useState(() => loadPlan().type || state.type || "Arrival at UTD");
   const [selectedPlanDate, setSelectedPlanDate] = useState(() => loadPlan().targetDate || "");
   const [communitySearch, setCommunitySearch] = useState("");
@@ -235,6 +305,25 @@ function App() {
   const [newTaskCategory, setNewTaskCategory] = useState("Personal");
   const [newTaskDescription, setNewTaskDescription] = useState("");
   const [newTaskDue, setNewTaskDue] = useState("");
+  const [newTaskMilestone, setNewTaskMilestone] = useState("");
+  const [selectedCalendarItem, setSelectedCalendarItem] = useState(null);
+  const [milestoneError, setMilestoneError] = useState("");
+
+  useEffect(() => {
+    setNotificationsOpen(false);
+    window.scrollTo({ top: 0, behavior: "auto" });
+  }, [step]);
+
+  useEffect(() => {
+    if (!selectedCalendarItem) return;
+    const element = document.getElementById(selectedCalendarItem);
+    if (element) {
+      element.scrollIntoView({ behavior: "smooth", block: "center" });
+      element.setAttribute("tabindex", "-1");
+      element.focus({ preventScroll: true });
+      setSelectedCalendarItem(null);
+    }
+  }, [step, selectedCalendarItem]);
 
   useEffect(() => {
     if (authUser) localStorage.setItem(userStorageKey(authUser.id, "checklist"), JSON.stringify(state));
@@ -243,6 +332,26 @@ function App() {
   useEffect(() => {
     if (authUser) localStorage.setItem(userStorageKey(authUser.id, "plan"), JSON.stringify(plan));
   }, [plan, authUser]);
+  // Keep the selected plan and its checklist together in the multi-plan collection.
+  useEffect(() => {
+    if (!authUser || !activePlanId || !plan.created) return;
+    setPlans(current => {
+      const exists = current.some(item => item.id === activePlanId);
+      const record = { id: activePlanId, name: plan.name || plan.type, plan, checklist: state };
+      return exists ? current.map(item => item.id === activePlanId ? record : item) : [...current, record];
+    });
+  }, [plan, state, authUser, activePlanId]);
+  useEffect(() => {
+    if (authUser) localStorage.setItem(userStorageKey(authUser.id, "plans"), JSON.stringify(plans));
+  }, [plans, authUser]);
+
+  // One-time migration for checklists saved before milestone links existed.
+  useEffect(() => {
+    if (!plan.created || !state.created || plan.type !== state.type || !plan.milestones.length) return;
+    if (state.tasks.some(task => !Object.prototype.hasOwnProperty.call(task, "milestoneId"))) {
+      setState(current => ({ ...current, tasks: connectTasksToMilestones(current.tasks, plan.milestones) }));
+    }
+  }, [plan.created, plan.type, plan.milestones, state.created, state.type, state.tasks]);
 
   useEffect(() => {
     if (authUser) localStorage.setItem(`unipath.favorites.${authUser.id}`, JSON.stringify(favorites));
@@ -258,11 +367,11 @@ function App() {
       percent: state.tasks.length ? Math.round(done / state.tasks.length * 100) : 0 };
   }, [state.tasks]);
 
-  const nextTask = useMemo(() => {
-    return state.tasks
-      .filter(task => !task.done && task.due)
-      .sort((a, b) => a.due.localeCompare(b.due))[0];
-  }, [state.tasks]);
+  const todayKey = localDateKey();
+  const overdueTasks = useMemo(() => state.tasks.filter(task => !task.done && task.due && task.due < todayKey), [state.tasks, todayKey]);
+  const nextTask = useMemo(() => state.tasks
+    .filter(task => !task.done && task.due && task.due >= todayKey)
+    .sort((a, b) => a.due.localeCompare(b.due))[0], [state.tasks, todayKey]);
 
   const sortedTasks = useMemo(() => {
     return [...state.tasks].sort((a, b) => {
@@ -279,12 +388,13 @@ function App() {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     return sortedTasks.filter(task => {
+      if (checklistMilestoneFilter && task.milestoneId !== checklistMilestoneFilter) return false;
       if (filter === "Open") return !task.done;
       if (filter === "Completed") return task.done;
       if (filter === "Overdue") return !task.done && task.due && new Date(`${task.due}T12:00:00`) < today;
       return true;
     });
-  }, [sortedTasks, filter]);
+  }, [sortedTasks, filter, checklistMilestoneFilter]);
 
   const planPhases = useMemo(() => {
     const groups = [
@@ -321,8 +431,11 @@ function App() {
   function finishLogin(user) {
     setAuthUser(user);
     localStorage.setItem(SESSION_KEY, user.id);
-    setState(loadUserState(user.id));
-    setPlan(loadUserPlan(user.id));
+    const userPlans = loadUserPlans(user.id);
+    setPlans(userPlans);
+    setActivePlanId(userPlans[0]?.id || "");
+    setState(userPlans[0]?.checklist || loadUserState(user.id));
+    setPlan(userPlans[0]?.plan || loadUserPlan(user.id));
     setFavorites(JSON.parse(localStorage.getItem(`unipath.favorites.${user.id}`) || "[]"));
     setChosenType(loadUserState(user.id).type);
     setStep("home");
@@ -364,10 +477,13 @@ function App() {
 
   function resetDemoData() {
     if (!window.confirm(`Reset all UniPath data for ${authUser.name}? This cannot be undone.`)) return;
-    const freshState = { created: false, type: "Change of Status", current: "F-1 student", target: "F-1 student", targetDate: "", tasks: [] };
+    const freshState = { created: false, type: "Change of Status", current: "", target: "", targetDate: "", tasks: [] };
     const freshPlan = { created: false, type: "Arrival at UTD", targetDate: "", milestones: [] };
     setState(freshState);
     setPlan(freshPlan);
+    setPlans([]);
+    setActivePlanId("");
+    localStorage.removeItem(userStorageKey(authUser.id, "plans"));
     setChosenType("Change of Status");
     setSelectedPlanType("Arrival at UTD");
     setSelectedPlanDate("");
@@ -395,6 +511,7 @@ function App() {
     setAuthUser(null);
     setState(initialState());
     setPlan({ created: false, type: "Arrival at UTD", targetDate: "", milestones: [] });
+    setPlans([]); setActivePlanId("");
     setChosenType("Change of Status");
     setSelectedPlanType("Arrival at UTD");
     setSelectedPlanDate("");
@@ -411,53 +528,105 @@ function App() {
     setDemoOpen(false);
   }
 
+  function activatePlan(record) {
+    setActivePlanId(record.id);
+    setPlan(record.plan);
+    setState(record.checklist || { created: false, type: record.plan.type, current: "", target: "", targetDate: record.plan.targetDate || "", tasks: [] });
+    setChosenType(record.plan.type);
+    setChecklistMilestoneFilter(""); setFilter("All");
+    setStep("plan");
+  }
+
+  function startNewPlan() {
+    setCreatingNewPlan(true);
+    setSelectedPlanType("Change of Status");
+    setSelectedPlanDate("");
+    setStep("plan-setup");
+  }
+
   function openPlanSetup() {
+    setCreatingNewPlan(false);
     setSelectedPlanType(plan.created ? plan.type : (state.created ? state.type : chosenType));
     setSelectedPlanDate(plan.created ? (plan.targetDate || "") : (state.targetDate || ""));
     setStep("plan-setup");
+  }
+
+  // Open the roadmap that belongs to the current checklist. If an older roadmap
+  // belongs to a different transition, start setup for the checklist's type
+  // instead of showing the unrelated roadmap or defaulting to Arrival at UTD.
+  function openPlanView() {
+    if (state.created && (!plan.created || plan.type !== state.type)) {
+      setSelectedPlanType(state.type);
+      setSelectedPlanDate(state.targetDate || "");
+      setStep("plan-setup");
+      return;
+    }
+    if (plan.created) {
+      setStep("plan");
+      return;
+    }
+    openPlanSetup();
   }
 
   function createPlan() {
     const source = planTemplates[selectedPlanType] || planTemplates["Arrival at UTD"];
     const targetDate = selectedPlanDate || "";
     const target = targetDate ? new Date(`${targetDate}T12:00:00`) : null;
+    const today = new Date(); today.setHours(12, 0, 0, 0);
+    if (target && target < today) { window.alert("Choose today or a future target date."); return; }
+    if (!creatingNewPlan && plan.created && !window.confirm("Regenerating this roadmap replaces its milestones and milestone completion progress. Your custom checklist tasks will be retained and relinked. Continue?")) return;
+    const spanDays = target ? Math.max(0, Math.round((target - today) / 86400000)) : 0;
     const milestones = source.map((item, index) => {
-      const due = target ? new Date(target) : null;
-      if (due) due.setDate(due.getDate() - (source.length - index - 1) * 7);
-      return {
-        id: `milestone-${Date.now()}-${index}`,
-        title: item[0],
-        description: item[1],
-        due: due && !Number.isNaN(due.getTime()) ? due.toISOString().slice(0, 10) : "",
-        done: false
-      };
+      let due = "";
+      if (target) { const date = new Date(today); date.setDate(date.getDate() + Math.round(spanDays * (index + 1) / source.length)); due = date.toISOString().slice(0, 10); }
+      return { id: `milestone-${Date.now()}-${index}`, title: item[0], description: item[1], due, done: false };
     });
-    setPlan({ created: true, type: selectedPlanType, targetDate, milestones });
-    // Every plan owns a checklist: create one for this transition if the student has none yet.
-    if (!state.created) {
-      setState(current => ({ ...current, created: true, type: selectedPlanType,
-        targetDate: targetDate || current.targetDate, tasks: makeTasks(selectedPlanType, targetDate || current.targetDate) }));
-      setChosenType(selectedPlanType);
+    const nextPlan = { created: true, type: selectedPlanType, name: selectedPlanType, targetDate, milestones };
+    let nextChecklist;
+    if (creatingNewPlan || !state.created || state.type !== selectedPlanType) {
+      const tasks = connectTasksToMilestones(makeTasks(selectedPlanType, targetDate), milestones);
+      nextChecklist = { created: true, type: selectedPlanType, current: selectedPlanType === "Change of Status" ? state.current : "Not applicable", target: selectedPlanType === "Change of Status" ? state.target : "Not applicable", targetDate, tasks };
+    } else {
+      nextChecklist = { ...state, targetDate: targetDate || state.targetDate, tasks: connectTasksToMilestones(state.tasks, milestones) };
     }
-    setStep("plan");
+    const id = creatingNewPlan || !activePlanId ? `plan-${Date.now()}` : activePlanId;
+    const record = { id, name: selectedPlanType, plan: nextPlan, checklist: nextChecklist };
+    setPlans(current => current.some(item => item.id === id) ? current.map(item => item.id === id ? record : item) : [...current, record]);
+    setActivePlanId(id); setPlan(nextPlan); setState(nextChecklist); setChosenType(selectedPlanType);
+    setCreatingNewPlan(false); setChecklistMilestoneFilter(""); setFilter("All"); setStep("plan");
   }
 
   function createChecklistForPlan() {
     if (state.created && !window.confirm(`Replace your current ${state.type} checklist with a ${plan.type} checklist?`)) return;
-    const targetDate = plan.targetDate || state.targetDate;
-    setState(current => ({ ...current, created: true, type: plan.type, targetDate, tasks: makeTasks(plan.type, targetDate) }));
+    const targetDate = plan.targetDate || "";
+    setState(current => ({ ...current, created: true, type: plan.type,
+      current: plan.type === "Change of Status" ? current.current : "Not applicable",
+      target: plan.type === "Change of Status" ? current.target : "Not applicable",
+      targetDate, tasks: connectTasksToMilestones(makeTasks(plan.type, targetDate), plan.milestones) }));
     setChosenType(plan.type);
     setFilter("All");
     setStep("generated");
   }
 
   function updateMilestone(id, updates) {
+    // Manually completing/reopening a milestone applies the same state to all
+    // tasks assigned to it. Other milestone edits (title/date/description) do
+    // not change task completion.
+    if (typeof updates.done === "boolean") {
+      setState(current => ({
+        ...current,
+        tasks: current.tasks.map(task => task.milestoneId === id
+          ? { ...task, done: updates.done }
+          : task)
+      }));
+    }
     setPlan(current => ({ ...current, milestones: current.milestones.map(item =>
       item.id === id ? { ...item, ...updates } : item) }));
   }
 
   function addMilestone() {
-    if (!newMilestone.trim()) return;
+    if (!newMilestone.trim()) { setMilestoneError("Enter a milestone name before adding it."); return; }
+    setMilestoneError("");
     setPlan(current => ({ ...current, milestones: [...current.milestones, {
       id: `custom-${Date.now()}`, title: newMilestone.trim(), description: "Your own transition milestone.", due: "", done: false
     }] }));
@@ -465,23 +634,49 @@ function App() {
   }
 
   function deleteMilestone(id) {
+    const item = plan.milestones.find(milestone => milestone.id === id);
+    if (!item || !window.confirm(`Remove “${item.title}” from this roadmap?`)) return;
     setPlan(current => ({ ...current, milestones: current.milestones.filter(item => item.id !== id) }));
+    setState(current => ({ ...current, tasks: current.tasks.map(task => task.milestoneId === id ? { ...task, milestoneId: null } : task) }));
   }
 
   function generateChecklist() {
+    if (chosenType === "Change of Status") {
+      if (!state.current || !state.target) { window.alert("Select both your current and target status."); return; }
+      if (state.current === state.target) { window.alert("Your target status must be different from your current status."); return; }
+    }
+    if (state.targetDate && state.targetDate < todayKey) { window.alert("Choose today or a future expected date."); return; }
+    if (!activePlanId || !plan.created || plan.type !== chosenType) {
+      setSelectedPlanType(chosenType); setSelectedPlanDate(state.targetDate || ""); setCreatingNewPlan(true); setStep("plan-setup"); return;
+    }
+    if (state.created && !window.confirm("Generating a new checklist replaces your current tasks, custom tasks, dates, and completion progress. Continue?")) return;
     setState(current => ({
-      ...current, 
+      ...current,
       created: true,
+      current: chosenType === "Change of Status" ? current.current : "Not applicable",
+      target: chosenType === "Change of Status" ? current.target : "Not applicable",
       type: chosenType,
-      tasks: makeTasks(chosenType, current.targetDate)
+      tasks: makeTasks(chosenType, current.targetDate).map((task, index) => ({
+        ...task,
+        milestoneId: plan.created && plan.type === chosenType && plan.milestones.length
+          ? plan.milestones[Math.min(plan.milestones.length - 1, Math.floor(index * plan.milestones.length / Math.max(templates[chosenType]?.length || 1, 1)))].id
+          : null
+      }))
     }));
     setFilter("All");
     setStep("generated");
   }
 
   function updateTask(id, updates) {
+    const tasks = state.tasks.map(task =>
+      task.id === id ? { ...task, ...updates } : task);
     setState(current => ({ ...current, tasks: current.tasks.map(task =>
       task.id === id ? { ...task, ...updates } : task) }));
+    // Recalculate every milestone affected by completion or reassignment.
+    // This also reopens a milestone if any assigned task is reopened.
+    setPlan(current => ({ ...current,
+      milestones: syncMilestoneCompletion(current.milestones, tasks)
+    }));
   }
 
   function addTask() {
@@ -496,12 +691,15 @@ function App() {
     description: newTaskDescription.trim(),
     category: newTaskCategory,
     due: newTaskDue,
-    done: false
+    done: false,
+    milestoneId: newTaskMilestone || null
   };
 
-  setState(current => ({
-    ...current,
-    tasks: [...current.tasks, task]
+  const tasks = [...state.tasks, task];
+  setState(current => ({ ...current, tasks: [...current.tasks, task] }));
+  // Adding an unfinished task to a completed milestone reopens it.
+  setPlan(current => ({ ...current,
+    milestones: syncMilestoneCompletion(current.milestones, tasks)
   }));
 
   // Clear the form after adding the task
@@ -509,6 +707,7 @@ function App() {
   setNewTaskDescription("");
   setNewTaskCategory("Personal");
   setNewTaskDue("");
+  setNewTaskMilestone("");
 }
 
 function deleteTask(id) {
@@ -516,9 +715,10 @@ function deleteTask(id) {
     return;
   }
 
-  setState(current => ({
-    ...current,
-    tasks: current.tasks.filter(task => task.id !== id)
+  const tasks = state.tasks.filter(task => task.id !== id);
+  setState(current => ({ ...current, tasks: current.tasks.filter(task => task.id !== id) }));
+  setPlan(current => ({ ...current,
+    milestones: syncMilestoneCompletion(current.milestones, tasks)
   }));
 }
 
@@ -584,11 +784,38 @@ function deleteTask(id) {
     { title: "UT Dallas Emergency Information", category: "Safety", description: "Find emergency and safety information from the university.", next: "Save the university's official emergency information for quick access.", url: "https://utdallas.edu/emergency/", link: "View emergency information" }
   ];
   const categories = ["All", ...new Set(topics.map(topic => topic.category))];
-  const visibleTopics = topics.filter(topic =>
-    (helpCategory === "All" || topic.category === helpCategory) &&
-    `${topic.title} ${topic.category} ${topic.description} ${topic.next}`.toLowerCase().includes(helpSearch.toLowerCase()) &&
-    (!helpFavoritesOnly || favorites.includes(topic.title))
-  );
+  const searchAliases = {
+    "work permit": "employment opt cpt stem opt authorization",
+    job: "employment opt cpt work permit",
+    jobs: "employment opt cpt work permit",
+    housing: "off-campus apartments rent",
+    rent: "off-campus apartments housing",
+    visa: "immigration travel status f-1 j-1",
+    "social security": "ssn social security number itin employment",
+    advisor: "advising student success support isso",
+    help: "support advising resources",
+    tuition: "financial requirements expenses money",
+    internship: "employment cpt opt",
+    work: "employment cpt opt work permit"
+  };
+  const normalizedSearch = helpSearch.trim().toLowerCase().replace(/[^a-z0-9\s-]/g, " ").replace(/\s+/g, " ");
+  const queryWords = normalizedSearch.split(" ").filter(Boolean);
+  const aliasMatches = Object.entries(searchAliases)
+    .filter(([phrase]) => phrase.startsWith(normalizedSearch) || normalizedSearch.startsWith(phrase))
+    .flatMap(([, expansion]) => expansion.split(" "));
+  const visibleTopics = topics.filter(topic => {
+    const haystack = `${topic.title} ${topic.category} ${topic.description} ${topic.next}`.toLowerCase();
+    const searchableWords = haystack.split(/[^a-z0-9]+/).filter(Boolean);
+    // Match partial words as prefixes (for example, "hous" matches "house" and "housing"),
+    // while still allowing complete phrases and the existing topic aliases.
+    const matchesQuery = !queryWords.length ||
+      haystack.includes(normalizedSearch) ||
+      queryWords.every(queryWord => searchableWords.some(word => word.startsWith(queryWord) || word.includes(queryWord))) ||
+      aliasMatches.some(alias => searchableWords.some(word => word.startsWith(alias) || word.includes(alias)));
+    return (helpCategory === "All" || topic.category === helpCategory) &&
+      matchesQuery &&
+      (!helpFavoritesOnly || favorites.includes(topic.title));
+  });
 
   if (!authUser) {
     return <div className="auth-shell">
@@ -615,9 +842,13 @@ function deleteTask(id) {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand"><span className="brand-mark">✳</span><span>UniPath</span></div>
-        <nav>
-          <button onClick={() => setStep("home")}>Home</button>
-          <button onClick={() => setStep("calendar")}>Calendar</button>
+        <nav aria-label="Main navigation">
+          <button className={step === "home" ? "active" : ""} onClick={() => setStep("home")}>Home</button>
+          <button className={step === "plans" ? "active" : ""} onClick={() => setStep("plans")}>Plans</button>
+          <button className={step === "help" ? "active" : ""} onClick={() => setStep("help")}>Find Help</button>
+          <button className={["create","details","generated","dashboard"].includes(step) ? "active" : ""} onClick={() => setStep(state.created ? "generated" : "create")}>My Checklist</button>
+          <button className={["plan","plan-setup"].includes(step) ? "active" : ""} onClick={openPlanView}>My Plan</button>
+          <button className={step === "calendar" ? "active" : ""} onClick={() => setStep("calendar")}>Calendar</button>
           <button className="notification-trigger" onClick={() => setNotificationsOpen(open => !open)} aria-expanded={notificationsOpen} aria-label={`Notifications, ${notificationItems.length} reminders`}>
             Notifications {notificationItems.length > 0 && <span className="notification-count">{notificationItems.length}</span>}
           </button>
@@ -628,28 +859,10 @@ function deleteTask(id) {
       {notificationsOpen && <aside className="notification-panel" aria-label="Notifications">
         <div className="notification-heading"><strong>Notifications</strong><button onClick={() => setNotificationsOpen(false)} aria-label="Close notifications">×</button></div>
         {notificationItems.length ? notificationItems.map(item => <article className="notification-item" key={item.id}>
-          <span className={item.days < 0 ? "notification-overdue" : "notification-upcoming"}>{item.days < 0 ? `${Math.abs(item.days)} days overdue` : item.days === 0 ? "Due today" : `Due in ${item.days} days`}</span>
+          <span className={item.days < 0 ? "notification-overdue" : "notification-upcoming"}>{item.days < 0 ? `${Math.abs(item.days)} day${Math.abs(item.days) === 1 ? "" : "s"} overdue` : item.days === 0 ? "Due today" : `Due in ${item.days} day${item.days === 1 ? "" : "s"}`}</span>
           <strong>{item.title}</strong><small>{item.kind} · {formatDate(item.date)}</small>
         </article>) : <p className="muted">You're all caught up. No upcoming deadlines in the next seven days.</p>}
         <button className="text-btn" onClick={() => { setNotificationsOpen(false); setStep("calendar"); }}>View calendar</button>
-      </aside>}
-
-      <button className="demo-toggle" onClick={() => setDemoOpen(open => !open)}>{demoOpen ? "Hide Demo Controls" : "Demo Controls"}</button>
-      {demoOpen && <aside className="demo-panel">
-        <div className="demo-panel-heading"><strong>Demo Controls</strong><button onClick={() => setDemoOpen(false)} aria-label="Close demo controls">×</button></div>
-        <label>Switch account
-          <select value={authUser.id} onChange={event => switchAccount(event.target.value)}>
-            {users.map(user => <option key={user.id} value={user.id}>{user.name} ({user.email})</option>)}
-          </select>
-        </label>
-        <div className="demo-nav-grid">
-          {[["Home","home"],["Create checklist","create"],["Checklist details","details"],["Generated checklist","generated"],["Dashboard","dashboard"],["Calendar","calendar"],["Plan setup","plan-setup"],["My Plan","plan"],["Find Help","help"],["Events","events"],["Transportation","transportation"],["Community","community"],["Services","services"]].map(([label, destination]) =>
-            <button key={destination} onClick={() => { setStep(destination); setDemoOpen(false); }}>{label}</button>)}
-        </div>
-        <button className="demo-reset" onClick={resetDemoData}>Reset current account data</button>
-        <small>Clears this account's checklist and plan, but keeps the account itself.</small>
-        <button className="demo-reset demo-total-reset" onClick={totalResetDemo}>Total reset — delete all accounts</button>
-        <small>Deletes every UniPath demo account and all saved UniPath data in this browser. You will return to account creation.</small>
       </aside>}
 
       {step === "home" && <main className="home-page">
@@ -689,7 +902,7 @@ function deleteTask(id) {
                     className="card-link-button"
                     onClick={() => setStep("generated")}
                   >
-                    Edit checklist
+                    Manage tasks
                   </button>
                 </div>
               </>
@@ -715,8 +928,8 @@ function deleteTask(id) {
                 <small>Transition: {plan.type}{state.created && state.type === plan.type ? ` · Checklist ${counts.done}/${counts.total}` : ""}</small>
                 <div className="home-progress"><span style={{ width: `${planCounts.percent}%` }} /></div>
                 <div className="card-actions">
-                  <button className="card-link-button primary-small" onClick={() => setStep("plan")}>View plan</button>
-                  <button className="card-link-button" onClick={openPlanSetup}>Regenerate</button>
+                  <button className="card-link-button primary-small" onClick={openPlanView}>View plan</button>
+                  <button className="card-link-button" onClick={() => setStep("plans")}>All plans ({plans.length})</button>
                 </div>
               </>
             ) : (
@@ -740,14 +953,14 @@ function deleteTask(id) {
 
       {step === "create" && <main className="flow-page">
         <div className="step-label">MY CHECKLIST</div>
-        <h1>What are you preparing for?</h1>
-        <p className="intro">Choose the transition that best describes your situation.</p>
+        <h1>Create a checklist</h1>
+        <p className="intro">Choose the transition you want this checklist to help you organize.</p>
         <div className="type-grid">
           {transitionTypes.map(type => <button key={type.name} className={`type-card ${chosenType === type.name ? "selected" : ""}`} onClick={() => setChosenType(type.name)}>
             <span className={`art ${type.art}`} /><strong>{type.name}</strong><small>{type.detail}</small><span className="card-link">Select →</span>
           </button>)}
         </div>
-        <div className="flow-actions"><button className="text-btn" onClick={() => setStep(state.created ? "generated" : "home")}>{state.created ? "← Back to checklist" : "← Back"}</button><button className="primary-btn" onClick={() => setStep("details")}>Continue</button></div>
+        <div className="flow-actions"><button className="text-btn" onClick={() => setStep(state.created ? "generated" : "home")}>{state.created ? "← Back to checklist" : "← Home"}</button><button className="primary-btn" onClick={() => setStep("details")}>Continue</button></div>
       </main>}
 
       {step === "details" && <main className="flow-page details-page">
@@ -755,31 +968,34 @@ function deleteTask(id) {
         <h1>Tell us about your situation</h1>
         <p className="intro">A few details help us organize your sample checklist.</p>
         <div className="details-form">
-          <label>Current status
-            <select value={state.current} onChange={event => updateDetails("current", event.target.value)}>
-              <option>F-1 student</option><option>J-1 student</option><option>Other / Not sure</option><option>Not applicable</option>
-            </select>
+          {chosenType === "Change of Status" && <>
+            <label>Current status
+              <select value={state.current} onChange={event => updateDetails("current", event.target.value)}>
+                <option value="">Select your current status</option><option>F-1 student</option><option>J-1 student</option><option>H-4 dependent</option><option>Other / Not sure</option>
+              </select>
+            </label>
+            <label>Target status
+              <select value={state.target} onChange={event => updateDetails("target", event.target.value)}>
+                <option value="">Select your target status</option><option>F-1 student</option><option>J-1 student</option><option>H-4 dependent</option><option>Other / Not sure</option>
+              </select>
+            </label>
+            {state.current && state.target && state.current === state.target && <p className="form-error">Choose a target status different from your current status.</p>}
+          </>}
+          <label>Expected transition date (optional)
+            <input type="date" min={todayKey} value={state.targetDate} onChange={event => updateDetails("targetDate", event.target.value)} />
           </label>
-          <label>Target status
-            <select value={state.target} onChange={event => updateDetails("target", event.target.value)}>
-              <option>F-1 student</option><option>J-1 student</option><option>OPT</option><option>Other / Not sure</option><option>Not applicable</option>
-            </select>
-          </label>
-          <label>Expected date
-            <input type="date" value={state.targetDate} onChange={event => updateDetails("targetDate", event.target.value)} />
-          </label>
-          <p className="form-hint">The date helps suggest example task dates. It is not an official deadline.</p>
+          <p className="form-hint">If you leave the date blank, suggested tasks will have no deadlines. You can add dates later. This is not an official deadline.</p>
         </div>
-        <div className="flow-actions"><button className="text-btn" onClick={() => setStep("create")}>← Back</button><button className="primary-btn" onClick={generateChecklist}>Generate Checklist</button></div>
+        <div className="flow-actions"><button className="text-btn" onClick={() => setStep("create")}>← Back</button><button className="primary-btn" onClick={generateChecklist} disabled={chosenType === "Change of Status" && (!state.current || !state.target || state.current === state.target)}>Generate Checklist</button></div>
       </main>}
 
       {step === "generated" && <main className="result-page">
-        <div className="step-label">YOUR ACTION LIST</div>
+        <div className="step-label">MY CHECKLIST · TASKS FOR {state.type.toUpperCase()}</div>
         <h1>My Checklist</h1>
-        <p className="intro">Your day-to-day action items. Check off tasks, adjust dates, and add your own.</p>
+        <p className="intro">Your plan is divided into milestones. This checklist breaks those milestones into individual actions you can complete, date, and reorganize.</p>
         <div className="plan-target-banner">
           <span>Preparing for</span>
-          <strong>{state.type} · {state.current} → {state.target}</strong>
+          <strong>{state.current && state.target && state.current !== state.target && state.current !== "Not applicable" ? `${state.current} → ${state.target}` : state.type}</strong>
           <button className="text-btn" onClick={() => { setChosenType(state.type); setStep("create"); }}>Change plan</button>
         </div>
         <div className="checklist-overview">
@@ -790,18 +1006,21 @@ function deleteTask(id) {
         <div className="task-toolbar">
           <div><h2>Your action items</h2><p>Manage the individual things you need to get done. Update dates, check off tasks, or remove items that no longer apply.</p></div>
           <label>Show<select value={filter} onChange={event => setFilter(event.target.value)}><option>All</option><option>Open</option><option>Completed</option><option>Overdue</option></select></label>
+          {plan.created && plan.type === state.type && <label>Milestone<select value={checklistMilestoneFilter} onChange={event => setChecklistMilestoneFilter(event.target.value)}><option value="">All milestones</option>{plan.milestones.map(milestone => <option key={milestone.id} value={milestone.id}>{milestone.title}</option>)}</select></label>}
+          {checklistMilestoneFilter && <button className="text-btn" onClick={() => setChecklistMilestoneFilter("")}>Clear milestone filter</button>}
         </div>
         <div className="task-card-list">
           {filteredTasks.map(task => {
             const overdue = !task.done && task.due && new Date(`${task.due}T12:00:00`) < new Date(new Date().toDateString());
-            return <article className={`action-task-card ${task.done ? "is-done" : ""}`} key={task.id}>
+            return <article id={`task-${task.id}`} className={`action-task-card ${task.done ? "is-done" : ""}`} key={task.id}>
               <label className="action-task-check"><input type="checkbox" checked={task.done} onChange={event => updateTask(task.id, { done: event.target.checked })} /><span>{task.done ? "Done" : "Mark done"}</span></label>
               <div className="action-task-copy"><div className="action-task-tags"><span>{task.category}</span>{overdue && <span className="overdue-tag">Overdue</span>}</div><h3>{task.name}</h3>{task.description && <p>{task.description}</p>}</div>
               <label className="action-task-date">Due date<input type="date" value={task.due} onChange={event => updateTask(task.id, { due: event.target.value })} /></label>
+              {plan.created && plan.type === state.type && <label className="action-task-date">Belongs to milestone<select value={task.milestoneId || ""} onChange={event => updateTask(task.id, { milestoneId: event.target.value || null })}><option value="">Unassigned</option>{plan.milestones.map(milestone => <option key={milestone.id} value={milestone.id}>{milestone.title}</option>)}</select></label>}
               <button className="delete-task-btn" onClick={() => deleteTask(task.id)}>Remove</button>
             </article>;
           })}
-          {!filteredTasks.length && <p className="empty-task-state">No tasks in this view. Try another filter or add a custom task below.</p>}
+          {!filteredTasks.length && <p className="empty-task-state">No tasks match this view. Try another filter or add a custom task below.</p>}
         </div>
         <div className="add-task-section">
           <h2>Add a Custom Task</h2>
@@ -845,6 +1064,14 @@ function deleteTask(id) {
               />
             </label>
 
+            {plan.created && plan.type === state.type && <label>
+              Roadmap milestone
+              <select value={newTaskMilestone} onChange={event => setNewTaskMilestone(event.target.value)}>
+                <option value="">Unassigned</option>
+                {plan.milestones.map(milestone => <option key={milestone.id} value={milestone.id}>{milestone.title}</option>)}
+              </select>
+            </label>}
+
             <label>
               Description (Optional)
               <input
@@ -871,10 +1098,10 @@ function deleteTask(id) {
         <div className="dashboard-overview-grid">
           <article><span>Checklist</span><strong>{counts.done}/{counts.total}</strong><small>tasks completed</small></article>
           <article><span>Roadmap</span><strong>{planCounts.done}/{planCounts.total}</strong><small>milestones completed</small></article>
-          <article><span>Next deadline</span><strong>{nextTask ? formatDate(nextTask.due) : "—"}</strong><small>{nextTask ? nextTask.name : "No pending dated tasks"}</small></article>
-          <article><span>Upcoming</span><strong>{notificationItems.length}</strong><small>deadlines within seven days or overdue</small></article>
+          <article><span>Overdue</span><strong>{overdueTasks.length}</strong><small>{overdueTasks.length ? "Past-due tasks need attention" : "No overdue tasks"}</small></article>
+          <article><span>Next upcoming</span><strong>{nextTask ? formatDate(nextTask.due) : "—"}</strong><small>{nextTask ? nextTask.name : "No upcoming dated tasks"}</small></article>
         </div>
-        <div className="dashboard-quick-actions"><button className="primary-btn" onClick={() => setStep("generated")}>Open checklist</button><button className="secondary-btn" onClick={() => setStep("plan")}>View roadmap</button><button className="secondary-btn" onClick={() => setStep("calendar")}>Open calendar</button></div>
+        <div className="dashboard-quick-actions"><button className="primary-btn" onClick={() => setStep("generated")}>Open checklist</button><button className="secondary-btn" onClick={openPlanView}>View roadmap</button><button className="secondary-btn" onClick={() => setStep("calendar")}>Open calendar</button></div>
         <div className="dashboard-columns">
           <section>
             <h2>Completed Tasks</h2>
@@ -939,7 +1166,7 @@ function deleteTask(id) {
           {Array.from({length: new Date(calendarMonth.getFullYear(), calendarMonth.getMonth()+1, 0).getDate()}, (_,i) => {
             const day = i+1; const date = `${calendarMonth.getFullYear()}-${String(calendarMonth.getMonth()+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
             const events = allDatedItems.filter(item => item.date === date);
-            return <div className={`calendar-day ${date === new Date().toISOString().slice(0,10) ? "today" : ""}`} key={date}><strong>{day}</strong>{events.map(item => <button key={item.id} className={`calendar-event ${item.kind.toLowerCase()} ${item.done ? "done" : ""}`} title={`${item.kind}: ${item.title}`} onClick={() => setStep(item.kind === "Task" ? "generated" : "plan")}>{item.kind === "Task" ? "Task" : "Milestone"}: {item.title}</button>)}</div>;
+            return <div className={`calendar-day ${date === todayKey ? "today" : ""}`} key={date}><strong>{day}</strong>{events.map(item => <button key={item.id} className={`calendar-event ${item.kind.toLowerCase()} ${item.done ? "done" : ""}`} title={`${item.kind}: ${item.title}`} onClick={() => { setSelectedCalendarItem(item.kind === "Task" ? `task-${item.id.replace("task-", "")}` : `milestone-${item.id.replace("milestone-", "")}`); setStep(item.kind === "Task" ? "generated" : "plan"); }}>{item.title}</button>)}</div>;
           })}
         </div>
         <div className="calendar-legend"><span className="task-dot" /> Checklist task <span className="milestone-dot" /> Roadmap milestone <span className="done-dot" /> Completed</div>
@@ -947,23 +1174,41 @@ function deleteTask(id) {
         <div className="flow-actions"><button className="text-btn" onClick={() => setStep("home")}>← Home</button><button className="primary-btn" onClick={() => setStep("generated")}>Manage checklist</button></div>
       </main>}
 
+      {step === "plans" && <main className="result-page plans-page">
+        <div className="step-label">YOUR TRANSITIONS</div><h1>Plans</h1>
+        <p className="intro">Each plan has its own roadmap and checklist. Switch between plans without losing custom tasks, milestones, dates, or progress.</p>
+        <div className="plan-list-grid">{plans.map(record => {
+          const taskList = record.checklist?.tasks || []; const done = taskList.filter(task => task.done).length;
+          const milestones = record.plan?.milestones || []; const milestonesDone = milestones.filter(item => item.done).length;
+          return <article className={`saved-plan-card ${record.id === activePlanId ? "selected" : ""}`} key={record.id}>
+            <div className="saved-plan-card-top"><span className="art ocean"/><span>{record.id === activePlanId ? "Currently viewing" : "Saved plan"}</span></div>
+            <h2>{record.name || record.plan.type}</h2><p>{done}/{taskList.length} tasks · {milestonesDone}/{milestones.length} milestones complete</p>
+            <div className="home-progress"><span style={{width: `${taskList.length ? Math.round(done / taskList.length * 100) : 0}%`}}/></div>
+            <div className="saved-plan-actions"><button className="primary-btn" onClick={() => activatePlan(record)}>{record.id === activePlanId ? "Open plan" : "Switch to plan"}</button><button className="text-btn" onClick={() => { if (!window.confirm(`Delete the ${record.name || record.plan.type} plan and its checklist? This cannot be undone.`)) return; const remaining = plans.filter(item => item.id !== record.id); setPlans(remaining); if (record.id === activePlanId) { if (remaining[0]) activatePlan(remaining[0]); else { setActivePlanId(""); setPlan({created:false,type:"Arrival at UTD",targetDate:"",milestones:[]}); setState({created:false,type:"Change of Status",current:"",target:"",targetDate:"",tasks:[]}); setStep("home"); } } }}>Delete</button></div>
+          </article>;
+        })}</div>
+        {!plans.length && <p className="muted">You haven't created a plan yet. Create one to get a personalized roadmap and checklist.</p>}
+        <div className="flow-actions"><button className="text-btn" onClick={() => setStep("home")}>← Home</button><button className="primary-btn" onClick={startNewPlan}>＋ Create new plan</button></div>
+      </main>}
+
       {step === "plan-setup" && <main className="flow-page plan-setup-page">
         <div className="step-label">MY PLAN</div>
         <h1>Choose your transition</h1>
-        <p className="intro">Select the category that best matches your current plans. You can change this whenever your situation changes.</p>
+        <p className="intro">{creatingNewPlan ? "Create a separate transition plan. It will have its own milestones and checklist; your other plans will remain saved." : "Update the transition type and roadmap for this plan. Its checklist customizations will be retained."}</p>
         <div className="plan-type-grid">
           {transitionTypes.map(type => <button key={type.name} className={`type-card ${selectedPlanType === type.name ? "selected" : ""}`} onClick={() => setSelectedPlanType(type.name)}>
             <span className={`art ${type.art}`} /><strong>{type.name}</strong><small>{type.detail}</small>
           </button>)}
         </div>
-        <div className="plan-date-field"><label htmlFor="plan-target-date">Target date (optional)</label><input id="plan-target-date" type="date" value={selectedPlanDate} onChange={event => setSelectedPlanDate(event.target.value)} /><small>Used to suggest milestone dates. You can edit every date afterward.</small></div>
-        <div className="flow-actions"><button className="text-btn" onClick={() => setStep("home")}>← Back</button><button className="primary-btn" onClick={createPlan}>Generate plan</button></div>
+        <div className="plan-date-field"><label htmlFor="plan-target-date">Target date (optional)</label><input id="plan-target-date" type="date" min={todayKey} value={selectedPlanDate} onChange={event => setSelectedPlanDate(event.target.value)} /><small>Used to suggest milestone dates. You can edit every date afterward.</small></div>
+        <div className="flow-actions"><button className="text-btn" onClick={() => setStep(plan.created ? "plan" : "home")}>{plan.created ? "← Back to My Plan" : "← Home"}</button><button className="primary-btn" onClick={createPlan}>{creatingNewPlan ? "Create plan and checklist" : "Save roadmap"}</button></div>
       </main>}
 
       {step === "plan" && <main className="result-page plan-page">
         <div className="step-label">YOUR BIG-PICTURE ROADMAP</div>
-        <h1>My Plan</h1>
-        <p className="intro">Your transition roadmap for {plan.type}. Your plan holds the big-picture milestones; its checklist holds the specific tasks that get each milestone done.</p>
+        <h1>{plan.name || "My Plan"}</h1>
+        <div className="plan-page-actions"><button className="text-btn" onClick={() => setStep("plans")}>← All plans</button><button className="text-btn" onClick={startNewPlan}>＋ New plan</button></div>
+        <p className="intro">Your plan sets the major stages of your transition. Each milestone can contain several checklist actions, so you can see both the destination and the work needed to get there.</p>
         <div className="plan-target-banner"><span>Target date</span><strong>{plan.targetDate ? formatDate(plan.targetDate) : "Not set"}</strong><button className="text-btn" onClick={openPlanSetup}>Change roadmap</button></div>
         <div className="plan-progress-summary">
           <div className="home-progress"><span style={{ width: `${planCounts.percent}%` }} /></div>
@@ -989,18 +1234,25 @@ function deleteTask(id) {
           {planPhases.map((phase, phaseIndex) => <section className="roadmap-phase" key={phase.title}>
             <div className="roadmap-phase-heading"><span className="phase-number">{phaseIndex + 1}</span><div><h2>{phase.title}</h2><p>{phase.description}</p></div><small>{phase.items.filter(item => item.done).length}/{phase.items.length} complete</small></div>
             <div className="roadmap-milestones">
-              {phase.items.map(item => <article className={`milestone-card ${item.done ? "completed" : ""}`} key={item.id}>
-                <label className="milestone-check"><input type="checkbox" checked={item.done} onChange={event => updateMilestone(item.id, { done: event.target.checked })} /><span>{item.done ? "Completed" : "Milestone"}</span></label>
-                <div className="milestone-copy"><h3>{item.title}</h3><p>{item.description}</p></div>
+              {phase.items.map(item => {
+                const linkedTasks = state.type === plan.type ? state.tasks.filter(task => task.milestoneId === item.id) : [];
+                const linkedDone = linkedTasks.filter(task => task.done).length;
+                return <article id={`milestone-${item.id}`} className={`milestone-card ${item.done ? "completed" : ""}`} key={item.id}>
+                <label className="milestone-check"><input type="checkbox" checked={item.done} onChange={event => updateMilestone(item.id, { done: event.target.checked })} /><span>{item.done ? "Completed" : "Mark done"}</span></label>
+                <div className="milestone-copy"><h3>{item.title}</h3><p>{item.description}</p>
+                  {state.created && state.type === plan.type && <div className="milestone-task-link"><span>{linkedDone}/{linkedTasks.length} action items complete</span><button type="button" className="text-btn" onClick={() => { setChecklistMilestoneFilter(item.id); setFilter("All"); setStep("generated"); }}>View related tasks →</button></div>}
+                </div>
                 <label className="milestone-date">Target date<input type="date" value={item.due} onChange={event => updateMilestone(item.id, { due: event.target.value })} /></label>
                 <button className="delete-task-btn" onClick={() => deleteMilestone(item.id)}>Remove</button>
-              </article>)}
+              </article>;
+              })}
             </div>
           </section>)}
         </div>
         <div className="add-milestone">
           <h2>Add a milestone</h2>
-          <div className="add-milestone-row"><input value={newMilestone} onChange={event => setNewMilestone(event.target.value)} onKeyDown={event => event.key === "Enter" && addMilestone()} placeholder="e.g. Attend international student orientation" /><button className="primary-btn" onClick={addMilestone}>Add milestone</button></div>
+          <div className="add-milestone-row"><input aria-label="Milestone name" aria-invalid={!!milestoneError} value={newMilestone} onChange={event => { setNewMilestone(event.target.value); setMilestoneError(""); }} onKeyDown={event => event.key === "Enter" && addMilestone()} placeholder="e.g. Attend international student orientation" /><button className="primary-btn" onClick={addMilestone}>Add milestone</button></div>
+          {milestoneError && <p className="form-error" role="alert">{milestoneError}</p>}
         </div>
         <p className="disclaimer">Milestones are general planning suggestions, not official immigration requirements or deadlines. Confirm individual requirements and dates with UTD ISSO and the relevant university office.</p>
         <div className="flow-actions"><button className="text-btn" onClick={openPlanSetup}>← Choose your transition</button><button className="primary-btn" onClick={() => setStep("help")}>Find resources</button></div>
@@ -1009,7 +1261,7 @@ function deleteTask(id) {
       {step === "help" && <main className="result-page help-page">
         <div className="step-label">UT DALLAS AND COMMUNITY RESOURCES</div>
         <h1>Find Help</h1>
-        <p className="intro">Explore university resources by topic. Each link takes you to a specific official page so you can find the information you need.</p>
+        <p className="intro">Browse official UT Dallas resources by topic. ISSO means International Students and Scholars Office; OPT means Optional Practical Training; CPT means Curricular Practical Training. Use search terms in everyday language, or choose a topic below.</p>
         <input aria-label="Search resources" className="search" value={helpSearch} onChange={event => setHelpSearch(event.target.value)} placeholder="Search OPT, travel, housing, tuition, advising..." />
         <div className="topic-chips" role="group" aria-label="Browse by topic">
           {categories.map(category => <button key={category} type="button"
@@ -1020,7 +1272,8 @@ function deleteTask(id) {
         </div>
         <div className="resource-filters">
           <label className="favorite-filter"><input type="checkbox" checked={helpFavoritesOnly} onChange={event => setHelpFavoritesOnly(event.target.checked)} /> Saved only</label>
-          <span>{visibleTopics.length} resources</span>
+          <span>{visibleTopics.length} {visibleTopics.length === 1 ? "resource" : "resources"}</span>
+          {(helpSearch || helpFavoritesOnly || helpCategory !== "All") && <button className="text-btn clear-filters" onClick={() => { setHelpSearch(""); setHelpCategory("All"); setHelpFavoritesOnly(false); }}>Clear filters</button>}
         </div>
         <div className="topic-list">
           {visibleTopics.map(topic => <article key={topic.title} className="topic-card" style={topicStyle(topic.category)}>
@@ -1028,10 +1281,9 @@ function deleteTask(id) {
             <h2>{topic.title}</h2>
             <p>{topic.description}</p>
             <small>{topic.next}</small>
-            <div className="resource-provenance"><span>Source: {new URL(topic.url).hostname.replace(/^www\./, "")}</span><span>External official resource</span></div>
-            <div className="resource-card-actions"><a href={topic.url} target="_blank" rel="noreferrer">{topic.link} ↗</a><button className="favorite-btn" aria-pressed={favorites.includes(topic.title)} onClick={() => toggleFavorite(topic.title)}>{favorites.includes(topic.title) ? "★ Saved" : "☆ Save"}</button></div>
+            <div className="resource-card-actions"><a href={topic.url} target="_blank" rel="noreferrer">Open resource ↗</a><button className="favorite-btn" aria-pressed={favorites.includes(topic.title)} onClick={() => toggleFavorite(topic.title)}>{favorites.includes(topic.title) ? "★ Saved" : "☆ Save"}</button></div>
           </article>)}
-          {!visibleTopics.length && <p className="muted no-results">No resources match that search. Try a different keyword or select “All”.</p>}
+          {!visibleTopics.length && <p className="muted no-results">{helpFavoritesOnly && !helpSearch && helpCategory === "All" ? "You haven't saved any resources yet. Select Save on a resource to keep it here." : helpFavoritesOnly ? "No saved resources match these filters. Clear filters or save another resource." : "No resources match that search. Try a related term such as employment, CPT, OPT, travel, or advising."}</p>}
         </div>
         <p className="resource-note">Source transparency: these links point to university offices and their published resources. Always check the linked page for its current version and date. Immigration information can change and depends on individual circumstances; use official ISSO guidance and contact an advisor for advice about your situation. UniPath is a planning aid, not an immigration authority.</p>
         <div className="flow-actions"><button className="text-btn" onClick={() => setStep("home")}>← Home</button><a className="primary-btn link-btn" href="https://isso.utdallas.edu/" target="_blank" rel="noreferrer">Visit UTD ISSO ↗</a></div>

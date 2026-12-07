@@ -501,3 +501,61 @@ body { overflow-x:hidden; -webkit-tap-highlight-color:transparent; }
   .calendar-event { font-size:0; height:6px; padding:0; border-left-width:0; border-radius:3px; background:#2768a5; }
   .calendar-event.milestone { background:#9a6a20; }
 }
+
+
+/* Final usability refinements */
+.topbar nav button.active { color:#176b45; font-weight:800; box-shadow:inset 0 -2px #176b45; padding-bottom:7px; }
+.topbar nav .login { background:transparent; color:#444; border:1px solid #d8ded9; }
+.form-error { color:#a32929; font-size:12px; line-height:1.45; margin:8px 0; }
+.resource-filters { display:flex; align-items:center; gap:14px; }
+.resource-filters .clear-filters { margin-left:auto; min-height:32px; }
+.resource-category { display:inline-flex; align-items:center; border-radius:20px; padding:4px 9px; background:var(--topic-tint); color:var(--topic-color); font-size:10px; font-weight:800; }
+.topic-list article { border-top:3px solid var(--topic-color, #dfe5df); }
+.topic-list article h2 { color:#1f2b24; }
+.resource-card-actions a { display:inline-flex; align-items:center; min-height:38px; padding:8px 12px; border-radius:5px; background:#176b45; color:white; text-decoration:none; font-size:11px; font-weight:700; }
+.action-task-card:focus, .milestone-card:focus { outline:3px solid #1769aa; outline-offset:3px; }
+@media (max-width:760px) {
+  .topbar { height:auto; flex-direction:column; align-items:stretch; gap:8px; }
+  .topbar nav { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); justify-content:stretch; gap:6px; }
+  .topbar nav button { min-height:42px; padding:8px 5px; border-radius:5px; background:#f5f7f5; font-size:12px; }
+  .topbar nav button.active { background:#eaf3ed; box-shadow:inset 0 -2px #176b45; }
+  .topbar nav .login { background:#fff; }
+  .topbar nav .notification-trigger { white-space:nowrap; }
+  .topic-list { grid-template-columns:1fr; }
+  .home-campus-image { max-height:160px; object-fit:cover; }
+  .home-cards { grid-template-columns:1fr; }
+  .home-secondary { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .calendar-event { white-space:normal; overflow-wrap:anywhere; text-overflow:clip; min-height:28px; }
+}
+@media (max-width:390px) {
+  .topbar nav { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .home-secondary { grid-template-columns:1fr; }
+  .calendar-event { font-size:8px; height:auto; padding:4px; }
+}
+
+.topic-card .resource-card-actions a { background:#176b45; color:#fff; }
+
+
+/* Roadmap-to-checklist connections */
+.milestone-task-link { display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px; margin-top:10px; padding-top:9px; border-top:1px solid #e5ebe6; color:#53635a; font-size:11px; }
+.milestone-task-link .text-btn { min-height:30px; padding:4px 0; font-size:11px; }
+.action-task-date select { width:100%; min-width:0; padding:8px; border:1px solid #d7dfd8; border-radius:5px; background:#fff; color:#26332b; }
+.task-toolbar { flex-wrap:wrap; }
+.task-toolbar > label { min-width:145px; }
+@media (max-width:600px) {
+  .milestone-task-link { align-items:flex-start; flex-direction:column; gap:2px; }
+  .task-toolbar > label { width:100%; }
+}
+
+/* Multiple independent transition plans */
+.plan-list-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(245px,1fr)); gap:16px; margin:22px 0; }
+.saved-plan-card { border:1px solid #dce5de; border-radius:12px; padding:18px; background:#fff; box-shadow:0 5px 18px rgba(25,55,35,.05); }
+.saved-plan-card.selected { border:2px solid #28734c; padding:17px; }
+.saved-plan-card-top { display:flex; align-items:center; gap:9px; color:#63736a; font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.05em; }
+.saved-plan-card-top .art { width:28px; height:28px; border-radius:8px; }
+.saved-plan-card h2 { margin:14px 0 6px; font-size:19px; }
+.saved-plan-card p { color:#647269; font-size:12px; }
+.saved-plan-actions { display:flex; align-items:center; gap:12px; margin-top:16px; }
+.saved-plan-actions .primary-btn { flex:1; }
+.plan-page-actions { display:flex; flex-wrap:wrap; gap:12px; margin:8px 0 14px; }
+@media (max-width:600px) { .plan-list-grid { grid-template-columns:1fr; } .saved-plan-actions { flex-wrap:wrap; } }
