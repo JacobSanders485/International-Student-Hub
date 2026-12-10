@@ -562,3 +562,26 @@ body { overflow-x:hidden; -webkit-tap-highlight-color:transparent; }
 .saved-plan-actions .primary-btn { flex:1; }
 .plan-page-actions { display:flex; flex-wrap:wrap; gap:12px; margin:8px 0 14px; }
 @media (max-width:600px) { .plan-list-grid { grid-template-columns:1fr; } .saved-plan-actions { flex-wrap:wrap; } }
+
+
+/* Home layout before a plan exists: two centered entry points only. */
+.home-cards-two-options {
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  max-width:720px;
+  margin:0 auto;
+}
+.home-cards-two-options .home-card { min-height:250px; }
+@media (max-width:600px) {
+  .home-cards-two-options { grid-template-columns:1fr; max-width:420px; }
+  .home-cards-two-options .home-card { min-height:0; }
+}
+
+/* Add-milestone form: collect its stage and target date alongside the title. */
+.add-milestone-row > label { display: flex; flex-direction: column; gap: 5px; min-width: 145px; color: #777; font-size: 10px; font-weight: 700; }
+.add-milestone-row select,
+.add-milestone-row input[type="date"] { min-width: 0; border: 1px solid #ddd; border-radius: 5px; padding: 10px; background: #fff; color: #333; font: inherit; font-size: 12px; }
+.add-milestone-row > input[aria-label="Milestone name"] { flex: 1 1 260px; }
+.add-milestone > small { display: block; margin-top: 10px; color: #777; font-size: 10px; }
+@media (max-width: 640px) {
+  .add-milestone-row > label { width: 100%; }
+}

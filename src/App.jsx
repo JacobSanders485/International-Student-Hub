@@ -113,12 +113,12 @@ const templates = {
 
 function makeTasks(type, targetDate) {
   const base = templates[type] || templates["Change of Status"];
-  // Never invent deadlines in the past. Without a target date, leave dates unset.
+  // Suggested deadlines are generated from today toward a valid future target.
   const start = new Date();
   start.setHours(12, 0, 0, 0);
   const target = targetDate ? new Date(`${targetDate}T12:00:00`) : null;
   const spanDays = target && !Number.isNaN(target.getTime())
-    ? Math.max(0, Math.round((target - start) / 86400000)) : 0;
+    ? Math.round((target - start) / 86400000) : 0;
   return base.map((item, index) => {
     let due = "";
     if (target && !Number.isNaN(target.getTime())) {
@@ -187,6 +187,14 @@ function localDateKey(date = new Date()) {
 function formatDate(value) {
   if (!value) return "No date";
   return new Date(`${value}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+// Shift an existing YYYY-MM-DD deadline without introducing timezone drift.
+function shiftDateKey(value, dayOffset) {
+  if (!value || !dayOffset) return value;
+  const [year, month, day] = value.split("-").map(Number);
+  const shifted = new Date(Date.UTC(year, month - 1, day + dayOffset));
+  return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, "0")}-${String(shifted.getUTCDate()).padStart(2, "0")}`;
 }
 
 
@@ -301,6 +309,8 @@ function App() {
   const [selectedPlanDate, setSelectedPlanDate] = useState(() => loadPlan().targetDate || "");
   const [communitySearch, setCommunitySearch] = useState("");
   const [newMilestone, setNewMilestone] = useState("");
+  const [newMilestoneStage, setNewMilestoneStage] = useState("Prepare");
+  const [newMilestoneDue, setNewMilestoneDue] = useState("");
   const [newTaskName, setNewTaskName] = useState("");
   const [newTaskCategory, setNewTaskCategory] = useState("Personal");
   const [newTaskDescription, setNewTaskDescription] = useState("");
@@ -397,11 +407,23 @@ function App() {
   }, [sortedTasks, filter, checklistMilestoneFilter]);
 
   const planPhases = useMemo(() => {
-    const groups = [
-      { title: "1. Prepare", description: "Build your foundation and understand what comes next.", items: plan.milestones.slice(0, 2) },
-      { title: "2. Take action", description: "Work through the main steps of your transition.", items: plan.milestones.slice(2, 4) },
-      { title: "3. Confirm and settle in", description: "Review progress and prepare for what comes after.", items: plan.milestones.slice(4) }
+    const definitions = [
+      { stage: "Prepare", title: "1. Prepare", description: "Build your foundation and understand what comes next." },
+      { stage: "Take Action", title: "2. Take action", description: "Work through the main steps of your transition." },
+      { stage: "Confirm and Settle In", title: "3. Confirm and settle in", description: "Review progress and prepare for what comes after." }
     ];
+    const legacyStageForIndex = index => index < 2 ? "Prepare" : index < 4 ? "Take Action" : "Confirm and Settle In";
+    const groups = definitions.map(definition => ({
+      ...definition,
+      items: plan.milestones
+        .map((item, index) => ({ ...item, stage: item.stage || legacyStageForIndex(index) }))
+        .filter(item => item.stage === definition.stage)
+        .sort((a, b) => {
+          if (!a.due) return b.due ? 1 : 0;
+          if (!b.due) return -1;
+          return a.due.localeCompare(b.due) || a.title.localeCompare(b.title);
+        })
+    }));
     return groups.filter(group => group.items.length);
   }, [plan.milestones]);
 
@@ -410,6 +432,7 @@ function App() {
     const total = plan.milestones.length;
     return { done, total, percent: total ? Math.round(done / total * 100) : 0 };
   }, [plan.milestones]);
+  const hasAnyPlan = plans.length > 0 || plan.created;
 
   // Calendar and notifications are cross-plan views. Use the latest in-memory
   // checklist/plan for the active plan so edits appear immediately, and retain
@@ -593,11 +616,15 @@ function App() {
   function createPlan() {
     const source = planTemplates[selectedPlanType] || planTemplates["Arrival at UTD"];
     const targetDate = selectedPlanDate || "";
-    const target = targetDate ? new Date(`${targetDate}T12:00:00`) : null;
     const today = new Date(); today.setHours(12, 0, 0, 0);
-    if (target && target < today) { window.alert("Choose today or a future target date."); return; }
+    const todayKey = localDateKey(today);
+    if (targetDate && targetDate < todayKey) {
+      window.alert("Choose today or a future date for the plan target date.");
+      return;
+    }
+    const target = targetDate ? new Date(`${targetDate}T12:00:00`) : null;
     if (!creatingNewPlan && plan.created && !window.confirm("Regenerating this roadmap replaces its milestones and milestone completion progress. Your custom checklist tasks will be retained and relinked. Continue?")) return;
-    const spanDays = target ? Math.max(0, Math.round((target - today) / 86400000)) : 0;
+    const spanDays = target ? Math.round((target - today) / 86400000) : 0;
     const milestones = source.map((item, index) => {
       let due = "";
       if (target) { const date = new Date(today); date.setDate(date.getDate() + Math.round(spanDays * (index + 1) / source.length)); due = date.toISOString().slice(0, 10); }
@@ -609,7 +636,21 @@ function App() {
       const tasks = connectTasksToMilestones(makeTasks(selectedPlanType, targetDate), milestones);
       nextChecklist = { created: true, type: selectedPlanType, current: selectedPlanType === "Change of Status" ? state.current : "Not applicable", target: selectedPlanType === "Change of Status" ? state.target : "Not applicable", targetDate, tasks };
     } else {
-      nextChecklist = { ...state, targetDate: targetDate || state.targetDate, tasks: connectTasksToMilestones(state.tasks, milestones) };
+      // Keep checklist deadlines aligned when the plan's target date moves.
+      // Applying the same day offset preserves each task's relative timing,
+      // while retaining task completion, custom content, and milestone links.
+      const previousTarget = plan.targetDate || "";
+      const previousTargetTime = previousTarget ? Date.parse(`${previousTarget}T12:00:00Z`) : NaN;
+      const nextTargetTime = targetDate ? Date.parse(`${targetDate}T12:00:00Z`) : NaN;
+      const taskDateOffset = Number.isFinite(previousTargetTime) && Number.isFinite(nextTargetTime)
+        ? Math.round((nextTargetTime - previousTargetTime) / 86400000)
+        : 0;
+      const tasks = state.tasks.map(task => {
+        const shiftedDue = taskDateOffset ? shiftDateKey(task.due, taskDateOffset) : task.due;
+        // Moving a target earlier must not create impossible, past task deadlines.
+        return { ...task, due: shiftedDue && shiftedDue < todayKey ? todayKey : shiftedDue };
+      });
+      nextChecklist = { ...state, targetDate, tasks: connectTasksToMilestones(tasks, milestones) };
     }
     const id = creatingNewPlan || !activePlanId ? `plan-${Date.now()}` : activePlanId;
     const record = { id, name: selectedPlanType, plan: nextPlan, checklist: nextChecklist };
@@ -648,11 +689,15 @@ function App() {
 
   function addMilestone() {
     if (!newMilestone.trim()) { setMilestoneError("Enter a milestone name before adding it."); return; }
+    if (newMilestoneDue && newMilestoneDue < todayKey) { setMilestoneError("Choose today or a future target date."); return; }
     setMilestoneError("");
     setPlan(current => ({ ...current, milestones: [...current.milestones, {
-      id: `custom-${Date.now()}`, title: newMilestone.trim(), description: "Your own transition milestone.", due: "", done: false
+      id: `custom-${Date.now()}`, title: newMilestone.trim(), description: "Your own transition milestone.",
+      stage: newMilestoneStage, due: newMilestoneDue, done: false
     }] }));
     setNewMilestone("");
+    setNewMilestoneDue("");
+    setNewMilestoneStage("Prepare");
   }
 
   function deleteMilestone(id) {
@@ -667,7 +712,6 @@ function App() {
       if (!state.current || !state.target) { window.alert("Select both your current and target status."); return; }
       if (state.current === state.target) { window.alert("Your target status must be different from your current status."); return; }
     }
-    if (state.targetDate && state.targetDate < todayKey) { window.alert("Choose today or a future expected date."); return; }
     if (!activePlanId || !plan.created || plan.type !== chosenType) {
       setSelectedPlanType(chosenType); setSelectedPlanDate(state.targetDate || ""); setCreatingNewPlan(true); setStep("plan-setup"); return;
     }
@@ -702,6 +746,10 @@ function App() {
   }
 
   function addTask() {
+  if (newTaskDue && newTaskDue < localDateKey()) {
+    alert("Task deadlines cannot be in the past. Choose today or a future date.");
+    return;
+  }
   if (!newTaskName.trim()) {
     alert("Please enter a task name.");
     return;
@@ -743,6 +791,16 @@ function deleteTask(id) {
     milestones: syncMilestoneCompletion(current.milestones, tasks)
   }));
 }
+
+  // Date inputs can emit intermediate values while a user edits the year.
+  // Validate only after the field loses focus (and again on form submission),
+  // never during each keystroke/change event.
+  function validateDateOnBlur(value, label, onInvalid) {
+    if (value && /^\d{4}-\d{2}-\d{2}$/.test(value) && value < localDateKey()) {
+      window.alert(`${label} cannot be in the past. Choose today or a future date.`);
+      onInvalid();
+    }
+  }
 
   function updateDetails(field, value) {
     setState(current => ({ ...current, [field]: value }));
@@ -866,14 +924,14 @@ function deleteTask(id) {
         <div className="brand"><span className="brand-mark">✳</span><span>UniPath</span></div>
         <nav aria-label="Main navigation">
           <button className={step === "home" ? "active" : ""} onClick={() => setStep("home")}>Home</button>
-          <button className={step === "plans" ? "active" : ""} onClick={() => setStep("plans")}>Plans</button>
           <button className={step === "help" ? "active" : ""} onClick={() => setStep("help")}>Find Help</button>
-          <button className={["create","details","generated","dashboard"].includes(step) ? "active" : ""} onClick={() => setStep(state.created ? "generated" : "create")}>My Checklist</button>
           <button className={["plan","plan-setup"].includes(step) ? "active" : ""} onClick={openPlanView}>My Plan</button>
-          <button className={step === "calendar" ? "active" : ""} onClick={() => setStep("calendar")}>Calendar</button>
-          <button className="notification-trigger" onClick={() => setNotificationsOpen(open => !open)} aria-expanded={notificationsOpen} aria-label={`Notifications, ${notificationItems.length} reminders`}>
+          {hasAnyPlan && <button className={step === "plans" ? "active" : ""} onClick={() => setStep("plans")}>Plans</button>}
+          {hasAnyPlan && <button className={["create","details","generated","dashboard"].includes(step) ? "active" : ""} onClick={() => setStep(state.created ? "generated" : "create")}>My Checklist</button>}
+          {hasAnyPlan && <button className={step === "calendar" ? "active" : ""} onClick={() => setStep("calendar")}>Calendar</button>}
+          {hasAnyPlan && <button className="notification-trigger" onClick={() => setNotificationsOpen(open => !open)} aria-expanded={notificationsOpen} aria-label={`Notifications, ${notificationItems.length} reminders`}>
             Notifications {notificationItems.length > 0 && <span className="notification-count">{notificationItems.length}</span>}
-          </button>
+          </button>}
           <span className="account-label">{authUser.name}</span>
           <button className="login" onClick={signOut}>Sign Out</button>
         </nav>
@@ -894,9 +952,29 @@ function deleteTask(id) {
         <h1>Welcome, {authUser.name.split(" ")[0]}!</h1>
         <p className="intro">Find resources, organize your next steps, and make your transition easier.</p>
         <img className="home-campus-image" src="/images/campus.png" alt="UT Dallas campus" />
-        <div className="home-cards">
+        <div className={`home-cards ${hasAnyPlan ? "home-cards-with-plan" : "home-cards-two-options"}`}>
           <button className="home-card" onClick={() => setStep("help")}><span className="art mint" /><strong>Find Help</strong><small>Find university resources and support.</small><span className="card-link">Learn more →</span></button>
-          <section className="home-card checklist-home-card">
+          <section className="home-card plan-home-card">
+            <span className="art ocean" />
+            <strong>My Plan</strong>
+            {plan.created ? (
+              <>
+                <small>Transition roadmap · {planCounts.done}/{planCounts.total} milestones completed</small>
+                <small>Transition: {plan.type}{state.created && state.type === plan.type ? ` · Checklist ${counts.done}/${counts.total}` : ""}</small>
+                <div className="home-progress"><span style={{ width: `${planCounts.percent}%` }} /></div>
+                <div className="card-actions">
+                  <button className="card-link-button primary-small" onClick={openPlanView}>View plan</button>
+                  <button className="card-link-button" onClick={() => setStep("plans")}>All plans ({plans.length})</button>
+                </div>
+              </>
+            ) : (
+              <>
+                <small>Organize your transition timeline.</small>
+                <button className="card-link-button primary-small" onClick={openPlanSetup}>Create plan</button>
+              </>
+            )}
+          </section>
+          {hasAnyPlan && <section className="home-card checklist-home-card">
             <span className="art sunset" />
             <strong>My Checklist</strong>
 
@@ -943,27 +1021,7 @@ function deleteTask(id) {
                 </button>
               </>
             )}
-          </section>
-          <section className="home-card plan-home-card">
-            <span className="art ocean" />
-            <strong>My Plan</strong>
-            {plan.created ? (
-              <>
-                <small>Transition roadmap · {planCounts.done}/{planCounts.total} milestones completed</small>
-                <small>Transition: {plan.type}{state.created && state.type === plan.type ? ` · Checklist ${counts.done}/${counts.total}` : ""}</small>
-                <div className="home-progress"><span style={{ width: `${planCounts.percent}%` }} /></div>
-                <div className="card-actions">
-                  <button className="card-link-button primary-small" onClick={openPlanView}>View plan</button>
-                  <button className="card-link-button" onClick={() => setStep("plans")}>All plans ({plans.length})</button>
-                </div>
-              </>
-            ) : (
-              <>
-                <small>Organize your transition timeline.</small>
-                <button className="card-link-button primary-small" onClick={openPlanSetup}>Create plan</button>
-              </>
-            )}
-          </section>
+          </section>}
         </div>
         <div className="home-secondary">
           {[
@@ -1007,9 +1065,9 @@ function deleteTask(id) {
             {state.current && state.target && state.current === state.target && <p className="form-error">Choose a target status different from your current status.</p>}
           </>}
           <label>Expected transition date (optional)
-            <input type="date" min={todayKey} value={state.targetDate} onChange={event => updateDetails("targetDate", event.target.value)} />
+            <input type="date" min={localDateKey()} value={state.targetDate} onChange={event => updateDetails("targetDate", event.target.value)} onBlur={event => validateDateOnBlur(event.target.value, "Transition date", () => updateDetails("targetDate", ""))} />
           </label>
-          <p className="form-hint">If you leave the date blank, suggested tasks will have no deadlines. You can add dates later. This is not an official deadline.</p>
+          <p className="form-hint">If you leave the date blank, suggested tasks will have no deadlines. Choose today or a future date. This is not an official deadline.</p>
         </div>
         <div className="flow-actions"><button className="text-btn" onClick={() => setStep("create")}>← Back</button><button className="primary-btn" onClick={generateChecklist} disabled={chosenType === "Change of Status" && (!state.current || !state.target || state.current === state.target)}>Generate Checklist</button></div>
       </main>}
@@ -1040,7 +1098,7 @@ function deleteTask(id) {
             return <article id={`task-${task.id}`} className={`action-task-card ${task.done ? "is-done" : ""}`} key={task.id}>
               <label className="action-task-check"><input type="checkbox" checked={task.done} onChange={event => updateTask(task.id, { done: event.target.checked })} /><span>{task.done ? "Done" : "Mark done"}</span></label>
               <div className="action-task-copy"><div className="action-task-tags"><span>{task.category}</span>{overdue && <span className="overdue-tag">Overdue</span>}</div><h3>{task.name}</h3>{task.description && <p>{task.description}</p>}</div>
-              <label className="action-task-date">Due date<input type="date" value={task.due} onChange={event => updateTask(task.id, { due: event.target.value })} /></label>
+              <label className="action-task-date">Due date<input type="date" min={localDateKey()} value={task.due} onChange={event => updateTask(task.id, { due: event.target.value })} onBlur={event => validateDateOnBlur(event.target.value, "Task deadline", () => updateTask(task.id, { due: "" }))} /></label>
               {plan.created && plan.type === state.type && <label className="action-task-date">Belongs to milestone<select value={task.milestoneId || ""} onChange={event => updateTask(task.id, { milestoneId: event.target.value || null })}><option value="">Unassigned</option>{plan.milestones.map(milestone => <option key={milestone.id} value={milestone.id}>{milestone.title}</option>)}</select></label>}
               <button className="delete-task-btn" onClick={() => deleteTask(task.id)}>Remove</button>
             </article>;
@@ -1084,8 +1142,10 @@ function deleteTask(id) {
               Due Date
               <input
                 type="date"
+                min={localDateKey()}
                 value={newTaskDue}
                 onChange={event => setNewTaskDue(event.target.value)}
+                onBlur={event => validateDateOnBlur(event.target.value, "Task deadline", () => setNewTaskDue(""))}
               />
             </label>
 
@@ -1225,7 +1285,7 @@ function deleteTask(id) {
             <span className={`art ${type.art}`} /><strong>{type.name}</strong><small>{type.detail}</small>
           </button>)}
         </div>
-        <div className="plan-date-field"><label htmlFor="plan-target-date">Target date (optional)</label><input id="plan-target-date" type="date" min={todayKey} value={selectedPlanDate} onChange={event => setSelectedPlanDate(event.target.value)} /><small>Used to suggest milestone dates. You can edit every date afterward.</small></div>
+        <div className="plan-date-field"><label htmlFor="plan-target-date">Target date (optional)</label><input id="plan-target-date" type="date" min={localDateKey()} value={selectedPlanDate} onChange={event => setSelectedPlanDate(event.target.value)} onBlur={event => validateDateOnBlur(event.target.value, "Plan target date", () => setSelectedPlanDate(""))} /><small>Choose today or a future date. You can edit individual milestone and task deadlines afterward.</small></div>
         <div className="flow-actions"><button className="text-btn" onClick={() => setStep(plan.created ? "plan" : "home")}>{plan.created ? "← Back to My Plan" : "← Home"}</button><button className="primary-btn" onClick={createPlan}>{creatingNewPlan ? "Create plan and checklist" : "Save roadmap"}</button></div>
       </main>}
 
@@ -1267,7 +1327,7 @@ function deleteTask(id) {
                 <div className="milestone-copy"><h3>{item.title}</h3><p>{item.description}</p>
                   {state.created && state.type === plan.type && <div className="milestone-task-link"><span>{linkedDone}/{linkedTasks.length} action items complete</span><button type="button" className="text-btn" onClick={() => { setChecklistMilestoneFilter(item.id); setFilter("All"); setStep("generated"); }}>View related tasks →</button></div>}
                 </div>
-                <label className="milestone-date">Target date<input type="date" value={item.due} onChange={event => updateMilestone(item.id, { due: event.target.value })} /></label>
+                <label className="milestone-date">Target date<input type="date" min={localDateKey()} value={item.due} onChange={event => updateMilestone(item.id, { due: event.target.value })} onBlur={event => validateDateOnBlur(event.target.value, "Milestone date", () => updateMilestone(item.id, { due: "" }))} /></label>
                 <button className="delete-task-btn" onClick={() => deleteMilestone(item.id)}>Remove</button>
               </article>;
               })}
@@ -1276,8 +1336,14 @@ function deleteTask(id) {
         </div>
         <div className="add-milestone">
           <h2>Add a milestone</h2>
-          <div className="add-milestone-row"><input aria-label="Milestone name" aria-invalid={!!milestoneError} value={newMilestone} onChange={event => { setNewMilestone(event.target.value); setMilestoneError(""); }} onKeyDown={event => event.key === "Enter" && addMilestone()} placeholder="e.g. Attend international student orientation" /><button className="primary-btn" onClick={addMilestone}>Add milestone</button></div>
+          <div className="add-milestone-row">
+            <input aria-label="Milestone name" aria-invalid={!!milestoneError} value={newMilestone} onChange={event => { setNewMilestone(event.target.value); setMilestoneError(""); }} onKeyDown={event => event.key === "Enter" && addMilestone()} placeholder="e.g. Attend international student orientation" />
+            <label>Stage<select aria-label="Milestone stage" value={newMilestoneStage} onChange={event => setNewMilestoneStage(event.target.value)}><option value="Prepare">Prepare</option><option value="Take Action">Take Action</option><option value="Confirm and Settle In">Confirm and Settle In</option></select></label>
+            <label>Target date<input aria-label="Milestone target date" type="date" min={localDateKey()} value={newMilestoneDue} onChange={event => { setNewMilestoneDue(event.target.value); setMilestoneError(""); }} onBlur={event => validateDateOnBlur(event.target.value, "Milestone date", () => setNewMilestoneDue(""))} /></label>
+            <button className="primary-btn" onClick={addMilestone}>Add milestone</button>
+          </div>
           {milestoneError && <p className="form-error" role="alert">{milestoneError}</p>}
+          <small className="muted">Milestones are grouped by stage and automatically sorted by target date within each stage. Undated milestones appear last.</small>
         </div>
         <p className="disclaimer">Milestones are general planning suggestions, not official immigration requirements or deadlines. Confirm individual requirements and dates with UTD ISSO and the relevant university office.</p>
         <div className="flow-actions"><button className="text-btn" onClick={openPlanSetup}>← Choose your transition</button><button className="primary-btn" onClick={() => setStep("help")}>Find resources</button></div>
