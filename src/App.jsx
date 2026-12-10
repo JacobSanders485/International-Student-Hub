@@ -411,10 +411,32 @@ function App() {
     return { done, total, percent: total ? Math.round(done / total * 100) : 0 };
   }, [plan.milestones]);
 
-  const allDatedItems = useMemo(() => [
-    ...state.tasks.filter(item => item.due).map(item => ({ id: `task-${item.id}`, title: item.name, date: item.due, done: item.done, kind: "Task" })),
-    ...plan.milestones.filter(item => item.due).map(item => ({ id: `milestone-${item.id}`, title: item.title, date: item.due, done: item.done, kind: "Milestone" }))
-  ].sort((a, b) => a.date.localeCompare(b.date)), [state.tasks, plan.milestones]);
+  // Calendar and notifications are cross-plan views. Use the latest in-memory
+  // checklist/plan for the active plan so edits appear immediately, and retain
+  // the saved records for every other plan.
+  const calendarPlans = useMemo(() => {
+    const records = plans.map(record => record.id === activePlanId
+      ? { ...record, plan, checklist: state }
+      : record);
+    if (plan.created && activePlanId && !records.some(record => record.id === activePlanId)) {
+      records.push({ id: activePlanId, name: plan.name || plan.type, plan, checklist: state });
+    }
+    return records;
+  }, [plans, activePlanId, plan, state]);
+
+  const allDatedItems = useMemo(() => calendarPlans.flatMap(record => {
+    const planName = record.name || record.plan.name || record.plan.type || "Untitled plan";
+    return [
+      ...(record.checklist?.tasks || []).filter(item => item.due).map(item => ({
+        id: `${record.id}-task-${item.id}`, taskId: item.id, planId: record.id,
+        planName, title: item.name, date: item.due, done: item.done, kind: "Task"
+      })),
+      ...(record.plan?.milestones || []).filter(item => item.due).map(item => ({
+        id: `${record.id}-milestone-${item.id}`, milestoneId: item.id, planId: record.id,
+        planName, title: item.title, date: item.due, done: item.done, kind: "Milestone"
+      }))
+    ];
+  }).sort((a, b) => a.date.localeCompare(b.date)), [calendarPlans]);
 
   const notificationItems = useMemo(() => {
     const today = new Date(); today.setHours(0, 0, 0, 0);
@@ -858,9 +880,12 @@ function deleteTask(id) {
       </header>
       {notificationsOpen && <aside className="notification-panel" aria-label="Notifications">
         <div className="notification-heading"><strong>Notifications</strong><button onClick={() => setNotificationsOpen(false)} aria-label="Close notifications">×</button></div>
-        {notificationItems.length ? notificationItems.map(item => <article className="notification-item" key={item.id}>
+        <p className="muted">Upcoming deadlines across all your plans.</p>
+        {notificationItems.length ? notificationItems.map(item => <article className="notification-item notification-action" key={item.id} role="button" tabIndex={0}
+          onClick={() => { const record = calendarPlans.find(entry => entry.id === item.planId); if (record) activatePlan(record); setNotificationsOpen(false); setSelectedCalendarItem(item.kind === "Task" ? `task-${item.taskId}` : `milestone-${item.milestoneId}`); setStep(item.kind === "Task" ? "generated" : "plan"); }}
+          onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); const record = calendarPlans.find(entry => entry.id === item.planId); if (record) activatePlan(record); setNotificationsOpen(false); setSelectedCalendarItem(item.kind === "Task" ? `task-${item.taskId}` : `milestone-${item.milestoneId}`); setStep(item.kind === "Task" ? "generated" : "plan"); } }}>
           <span className={item.days < 0 ? "notification-overdue" : "notification-upcoming"}>{item.days < 0 ? `${Math.abs(item.days)} day${Math.abs(item.days) === 1 ? "" : "s"} overdue` : item.days === 0 ? "Due today" : `Due in ${item.days} day${item.days === 1 ? "" : "s"}`}</span>
-          <strong>{item.title}</strong><small>{item.kind} · {formatDate(item.date)}</small>
+          <strong>{item.title}</strong><small>{item.planName} · {item.kind} · {formatDate(item.date)}</small>
         </article>) : <p className="muted">You're all caught up. No upcoming deadlines in the next seven days.</p>}
         <button className="text-btn" onClick={() => { setNotificationsOpen(false); setStep("calendar"); }}>View calendar</button>
       </aside>}
@@ -1158,7 +1183,7 @@ function deleteTask(id) {
 
       {step === "calendar" && <main className="result-page calendar-page">
         <div className="step-label">YOUR SCHEDULE</div><h1>Calendar</h1>
-        <p className="intro">See your checklist tasks and roadmap milestones together. Select an item in its original page to update its details.</p>
+        <p className="intro">See dated checklist tasks and roadmap milestones from all your plans together. Each event is labeled with its plan; select one to open it in its original page.</p>
         <div className="calendar-toolbar"><button className="secondary-btn" onClick={() => setCalendarMonth(new Date(calendarMonth.getFullYear(), calendarMonth.getMonth()-1, 1))}>← Previous</button><h2>{calendarMonth.toLocaleDateString(undefined, { month: "long", year: "numeric" })}</h2><button className="secondary-btn" onClick={() => setCalendarMonth(new Date(calendarMonth.getFullYear(), calendarMonth.getMonth()+1, 1))}>Next →</button></div>
         <div className="calendar-grid" role="grid" aria-label="Monthly calendar">
           {['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(day => <div className="calendar-weekday" key={day}>{day}</div>)}
@@ -1166,7 +1191,7 @@ function deleteTask(id) {
           {Array.from({length: new Date(calendarMonth.getFullYear(), calendarMonth.getMonth()+1, 0).getDate()}, (_,i) => {
             const day = i+1; const date = `${calendarMonth.getFullYear()}-${String(calendarMonth.getMonth()+1).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
             const events = allDatedItems.filter(item => item.date === date);
-            return <div className={`calendar-day ${date === todayKey ? "today" : ""}`} key={date}><strong>{day}</strong>{events.map(item => <button key={item.id} className={`calendar-event ${item.kind.toLowerCase()} ${item.done ? "done" : ""}`} title={`${item.kind}: ${item.title}`} onClick={() => { setSelectedCalendarItem(item.kind === "Task" ? `task-${item.id.replace("task-", "")}` : `milestone-${item.id.replace("milestone-", "")}`); setStep(item.kind === "Task" ? "generated" : "plan"); }}>{item.title}</button>)}</div>;
+            return <div className={`calendar-day ${date === todayKey ? "today" : ""}`} key={date}><strong>{day}</strong>{events.map(item => <button key={item.id} className={`calendar-event ${item.kind.toLowerCase()} ${item.done ? "done" : ""}`} title={`${item.planName} · ${item.kind}: ${item.title}`} onClick={() => { const record = calendarPlans.find(entry => entry.id === item.planId); if (record) activatePlan(record); setSelectedCalendarItem(item.kind === "Task" ? `task-${item.taskId}` : `milestone-${item.milestoneId}`); setStep(item.kind === "Task" ? "generated" : "plan"); }}>{item.title}<small className="calendar-event-plan">{item.planName}</small></button>)}</div>;
           })}
         </div>
         <div className="calendar-legend"><span className="task-dot" /> Checklist task <span className="milestone-dot" /> Roadmap milestone <span className="done-dot" /> Completed</div>

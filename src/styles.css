@@ -411,6 +411,8 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .notification-heading { display:flex; justify-content:space-between; align-items:center; margin-bottom: 10px; }
 .notification-heading button { border:0; background:transparent; font-size:22px; }
 .notification-item { display:flex; flex-direction:column; gap:4px; padding:12px 0; border-top:1px solid #eee; }
+.notification-action { cursor:pointer; border-radius:4px; padding-left:6px; padding-right:6px; }
+.notification-action:hover, .notification-action:focus { background:#f4f7f4; outline:2px solid #d7e5d9; outline-offset:1px; }
 .notification-item strong { font-size:13px; }
 .notification-item small, .notification-item span { font-size:11px; color:#666; }
 .notification-item .notification-overdue { color:#a32929; font-weight:700; }
@@ -436,6 +438,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .calendar-event { display:block; width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:5px; padding:4px 5px; border:0; border-left:3px solid #2768a5; border-radius:3px; background:#eaf2fa; text-align:left; font-size:10px; }
 .calendar-event.milestone { border-left-color:#9a6a20; background:#fff4df; }
 .calendar-event.done { opacity:.55; text-decoration:line-through; }
+.calendar-event-plan { display:block; margin-top:2px; font-size:9px; font-weight:600; opacity:.75; text-decoration:none; }
 .calendar-legend { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:14px 0; color:#555; font-size:11px; }
 .calendar-legend span { width:9px; height:9px; display:inline-block; border-radius:50%; background:#2768a5; }
 .calendar-legend .milestone-dot { background:#9a6a20; }
